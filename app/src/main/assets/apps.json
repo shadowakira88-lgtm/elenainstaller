@@ -1,0 +1,46 @@
+{
+  "apps": [
+    {
+      "name": "ElenaKodi",
+      "pkg": "com.elena.kodi",
+      "repo": "shadowakira88-lgtm/elenakodi",
+      "asset": "ElenaKodi.apk",
+      "desc": "Video player with addons, Stremio/Torrentio, VPN and subtitles"
+    },
+    {
+      "name": "ElenaExplorer",
+      "pkg": "com.elena.explorer",
+      "repo": "shadowakira88-lgtm/elenaexplorer",
+      "asset": "ElenaExplorer.apk",
+      "desc": "File manager to browse and transfer files between phones"
+    },
+    {
+      "name": "ElenaLauncher",
+      "pkg": "com.elena.launcher",
+      "repo": "shadowakira88-lgtm/elenalauncher",
+      "asset": "ElenaLauncher.apk",
+      "desc": "Smart TV style launcher with VR mode"
+    },
+    {
+      "name": "FitGirl Workout",
+      "pkg": "com.abang.senaman",
+      "repo": "shadowakira88-lgtm/nurworkout",
+      "asset": "Senaman.apk",
+      "desc": "Workout app for phone and Android TV"
+    },
+    {
+      "name": "NurCalendar",
+      "pkg": "com.nur.calendar",
+      "repo": "shadowakira88-lgtm/nurcalander",
+      "asset": "NurCalendar.apk",
+      "desc": "Calendar app"
+    },
+    {
+      "name": "File Viewer",
+      "pkg": "com.elena.pdfviewer",
+      "repo": "shadowakira88-lgtm/pdfviewer",
+      "asset": "fileviewer.apk",
+      "desc": "PDF and file viewer"
+    }
+  ]
+}

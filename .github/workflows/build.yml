@@ -1,0 +1,58 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build APK
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          set -o pipefail
+          gradle --no-daemon --console=plain :app:assembleRelease 2>&1 | tee build.log
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk ElenaInstaller.apk
+          gh release create "v1.0.${{ github.run_number }}" ElenaInstaller.apk \
+            --target "${{ github.sha }}" \
+            --title "ElenaInstaller 1.0.${{ github.run_number }}" \
+            --notes "Build #${{ github.run_number }} (${{ github.sha }})" \
+            --latest
+
+      - name: Publish build log on failure
+        if: failure()
+        run: |
+          mkdir -p /tmp/cilog
+          { echo "run ${{ github.run_number }} sha ${{ github.sha }}"; grep -nE "^e: |^w: .*error|error:|FAILED|What went wrong|Could not|Unresolved|not found" -A4 build.log | head -300; echo ---- TAIL ----; tail -n 120 build.log; } > /tmp/cilog/build.log || true
+          git config user.name "ci"
+          git config user.email "ci@users.noreply.github.com"
+          git checkout --orphan ci-log
+          git rm -rf . -q
+          cp /tmp/cilog/build.log build.log
+          git add build.log
+          git commit -q -m "ci log run ${{ github.run_number }}"
+          git push -f origin ci-log
