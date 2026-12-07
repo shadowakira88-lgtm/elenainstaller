@@ -55,6 +55,13 @@
       "repo": "shadowakira88-lgtm/elenabrowser",
       "asset": "ElenaBrowser.apk",
       "desc": "Browser with a built-in downloader for videos, images and torrents; resumes interrupted downloads"
+    },
+    {
+      "name": "ElenaManga",
+      "pkg": "app.elenamanga.dev",
+      "repo": "shadowakira88-lgtm/mymangaviewer",
+      "asset": "ElenaManga.apk",
+      "desc": "Manga reader with Kodi-style interface, keypad and VR support, and sync between phones"
     }
   ]
 }
