@@ -41,6 +41,13 @@
       "repo": "shadowakira88-lgtm/pdfviewer",
       "asset": "fileviewer.apk",
       "desc": "PDF and file viewer"
+    },
+    {
+      "name": "ElenaScanner",
+      "pkg": "com.elena.scanner",
+      "repo": "shadowakira88-lgtm/elenascanner",
+      "asset": "ElenaScanner.apk",
+      "desc": "Finds why the phone starts slowly, runs hot and fills up with junk; shareable report"
     }
   ]
 }
