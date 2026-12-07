@@ -48,6 +48,13 @@
       "repo": "shadowakira88-lgtm/elenascanner",
       "asset": "ElenaScanner.apk",
       "desc": "Finds why the phone starts slowly, runs hot and fills up with junk; shareable report"
+    },
+    {
+      "name": "ElenaBrowser",
+      "pkg": "com.elena.browser",
+      "repo": "shadowakira88-lgtm/elenabrowser",
+      "asset": "ElenaBrowser.apk",
+      "desc": "Browser with a built-in downloader for videos, images and torrents; resumes interrupted downloads"
     }
   ]
 }
