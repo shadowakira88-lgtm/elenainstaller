@@ -24,5 +24,8 @@ Add an entry to `app/src/main/assets/apps.json`:
 { "name": "MyApp", "pkg": "com.example.myapp", "repo": "shadowakira88-lgtm/myapp", "asset": "MyApp.apk", "desc": "What it does" }
 ```
 
+Optional `windows` block (`{"asset": "...exe", "tagPrefix": "win-", "match": "Name shown by Windows"}`) marks an app that has a
+Windows build. Shadow Explorer reads this same file to decide which apps it may install on a paired Windows PC.
+
 Each app repo must publish its APK as a file in a GitHub Release (as the other Elena apps do), and the APK
 must be signed with the same key on every build, otherwise Android refuses to update it.

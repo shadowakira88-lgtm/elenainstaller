@@ -8,11 +8,16 @@
       "desc": "Video player with addons, Stremio/Torrentio, VPN and subtitles"
     },
     {
-      "name": "ElenaExplorer",
+      "name": "Shadow Explorer",
       "pkg": "com.elena.explorer",
       "repo": "shadowakira88-lgtm/elenaexplorer",
       "asset": "ElenaExplorer.apk",
-      "desc": "File manager to browse and transfer files between phones"
+      "desc": "File manager to browse and transfer files between devices",
+      "windows": {
+        "asset": "ShadowExplorer.exe",
+        "tagPrefix": "win-",
+        "match": "Shadow Explorer"
+      }
     },
     {
       "name": "ElenaLauncher",
@@ -40,7 +45,12 @@
       "pkg": "com.elena.pdfviewer",
       "repo": "shadowakira88-lgtm/pdfviewer",
       "asset": "fileviewer.apk",
-      "desc": "PDF and file viewer"
+      "desc": "PDF and file viewer",
+      "windows": {
+        "asset": "FileViewer-Setup.exe",
+        "tagPrefix": "",
+        "match": "FileViewer"
+      }
     },
     {
       "name": "ElenaScanner",
