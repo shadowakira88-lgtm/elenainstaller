@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -19,16 +20,23 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
+/** Where an install is: downloading the APK, waiting for the owner to confirm, or being installed by the system. */
+enum class Phase { None, Download, Confirm, Install }
+
 data class AppState(
     val entry: AppEntry,
     val installed: String? = null,
     val latest: String? = null,
     val checking: Boolean = true,
     val error: String? = null,
-    val busy: Boolean = false,
+    val phase: Phase = Phase.None,
     val progress: Float = 0f,
-    val note: String? = null,
+    val phaseStart: Long = 0L,
+    val jobId: Long = 0L,
+    val raw: Float = 0f,
+    val baseline: Float = 0f,
 ) {
+    val busy: Boolean get() = phase != Phase.None
     val hasUpdate: Boolean
         get() = installed != null && latest != null && Versions.isNewer(latest, installed)
 }
@@ -89,7 +97,19 @@ object Store {
         scope.launch {
             try {
                 val entries = Catalog.load(app, http)
-                apps.value = entries.map { AppState(it, installedVersion(it.pkg)) }
+                val old = apps.value.associateBy { it.entry.pkg }
+                apps.value = entries.map { e ->
+                    val fresh = AppState(e, installedVersion(e.pkg))
+                    val o = old[e.pkg]
+                    if (o != null && o.busy) {
+                        fresh.copy(
+                            phase = o.phase, progress = o.progress, phaseStart = o.phaseStart,
+                            jobId = o.jobId, raw = o.raw, baseline = o.baseline, latest = o.latest,
+                        )
+                    } else {
+                        fresh
+                    }
+                }
                 entries.map { e ->
                     async {
                         val r = runCatching { latestTag(e) }
@@ -112,15 +132,7 @@ object Store {
 
     /** Called when the screen comes back (for example after the system install dialog). */
     fun onResume() {
-        apps.update { list ->
-            list.map {
-                it.copy(
-                    installed = installedVersion(it.entry.pkg),
-                    busy = if (it.note == "Installing...") false else it.busy,
-                    note = if (it.note == "Installing...") null else it.note,
-                )
-            }
-        }
+        apps.update { list -> list.map { it.copy(installed = installedVersion(it.entry.pkg)) } }
     }
 
     private fun latestTag(e: AppEntry): String {
@@ -162,15 +174,24 @@ object Store {
             }
             return
         }
-        patch(pkg) { it.copy(busy = true, progress = 0f, note = "Downloading...") }
+        val job = System.currentTimeMillis()
+        patch(pkg) { it.copy(phase = Phase.Download, progress = 0f, phaseStart = job, jobId = job, raw = 0f, baseline = 0f) }
         scope.launch {
             try {
                 val f = download(st.entry, tag) { p -> patch(pkg) { it.copy(progress = p) } }
-                patch(pkg) { it.copy(note = "Installing...") }
+                patch(pkg) { it.copy(phase = Phase.Install, progress = 0f, phaseStart = System.currentTimeMillis()) }
                 Installer.install(app, f, pkg)
             } catch (e: Exception) {
-                patch(pkg) { it.copy(busy = false, note = null) }
+                patch(pkg) { it.copy(phase = Phase.None) }
                 message.value = "${st.entry.name}: ${e.message}"
+                return@launch
+            }
+            // Safety net: if the system never answers (screen left on the confirm page, for example), unlock the row.
+            delay(5 * 60 * 1000L)
+            val now = apps.value.firstOrNull { it.entry.pkg == pkg }
+            if (now != null && now.busy && now.jobId == job) {
+                patch(pkg) { it.copy(phase = Phase.None) }
+                message.value = "${st.entry.name}: no answer from the system. Tap Refresh to see if it was installed."
             }
         }
     }
@@ -216,14 +237,39 @@ object Store {
         return out
     }
 
+    /** The system wants the owner to confirm this install. */
+    fun onConfirmNeeded(pkg: String) {
+        patch(pkg) { it.copy(phase = Phase.Confirm, phaseStart = System.currentTimeMillis(), baseline = it.raw) }
+    }
+
+    /**
+     * Progress of the install session reported by Android. The first 80% of it is the APK being handed over
+     * (already done by now), the last 20% is the system installing it, so only that part is shown.
+     */
+    fun onInstallProgress(pkg: String, raw: Float) {
+        patch(pkg) { st ->
+            if (!st.busy || st.phase == Phase.Download) {
+                st
+            } else {
+                val p = ((raw - 0.8f) / 0.2f).coerceIn(0f, 1f)
+                when {
+                    st.phase == Phase.Confirm && raw > st.baseline + 0.001f ->
+                        st.copy(raw = raw, phase = Phase.Install, progress = p, phaseStart = System.currentTimeMillis())
+                    st.phase == Phase.Confirm -> st.copy(raw = raw)
+                    else -> st.copy(raw = raw, progress = maxOf(st.progress, p))
+                }
+            }
+        }
+    }
+
     fun onInstalled(pkg: String) {
-        patch(pkg) { it.copy(busy = false, note = null, installed = installedVersion(pkg)) }
+        patch(pkg) { it.copy(phase = Phase.None, installed = installedVersion(pkg)) }
         message.value = null
         File(app.cacheDir, "apk/$pkg.apk").delete()
     }
 
     fun onInstallFailed(pkg: String, reason: String?) {
-        patch(pkg) { it.copy(busy = false, note = null) }
+        patch(pkg) { it.copy(phase = Phase.None) }
         val name = apps.value.firstOrNull { it.entry.pkg == pkg }?.entry?.name ?: pkg
         message.value = "$name: ${reason ?: "install cancelled"}"
     }

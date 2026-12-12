@@ -30,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -43,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
+import kotlinx.coroutines.delay
 
 private val Bg = Color(0xFF0B1426)
 private val Card = Color(0xFF14223D)
@@ -86,6 +88,7 @@ fun Root() {
     val apps by Store.apps.collectAsState()
     val loading by Store.loading.collectAsState()
     val msg by Store.message.collectAsState()
+    val anyBusy = apps.any { it.busy }
     val selfUpdate = apps.firstOrNull { it.entry.pkg == Catalog.SELF_PKG && it.hasUpdate }
 
     Column(
@@ -123,7 +126,7 @@ fun Root() {
                     fontWeight = FontWeight.SemiBold,
                 )
                 Spacer(Modifier.height(8.dp))
-                FocusButton("Update installer", Green, enabled = !selfUpdate.busy) { Store.action(Catalog.SELF_PKG) }
+                FocusButton("Update installer", Green, enabled = !anyBusy) { Store.action(Catalog.SELF_PKG) }
             }
         }
 
@@ -147,14 +150,14 @@ fun Root() {
             Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            items(apps, key = { it.entry.pkg }) { AppRow(it) }
+            items(apps, key = { it.entry.pkg }) { AppRow(it, anyBusy) }
             item { Spacer(Modifier.height(16.dp)) }
         }
     }
 }
 
 @Composable
-private fun AppRow(st: AppState) {
+private fun AppRow(st: AppState, anyBusy: Boolean) {
     val e = st.entry
     Column(
         Modifier
@@ -173,18 +176,55 @@ private fun AppRow(st: AppState) {
                 if (st.error != null && st.latest == null) Text(st.error, fontSize = 12.sp, color = Bad)
             }
             Spacer(Modifier.width(10.dp))
-            RowAction(st)
+            RowAction(st, anyBusy)
         }
         if (st.busy) {
             Spacer(Modifier.height(10.dp))
-            if (st.note == "Downloading...") {
-                LinearProgressIndicator(progress = { st.progress }, modifier = Modifier.fillMaxWidth())
-                Text("Downloading ${(st.progress * 100).toInt()}%", fontSize = 12.sp, color = Muted)
+            InstallStatus(st)
+        }
+    }
+}
+
+/** Phase, percent, time passed and a rough time left for the row that is being installed. */
+@Composable
+private fun InstallStatus(st: AppState) {
+    val now by produceState(System.currentTimeMillis(), st.phase, st.phaseStart) {
+        while (true) {
+            value = System.currentTimeMillis()
+            delay(500)
+        }
+    }
+    val secs = ((now - st.phaseStart) / 1000L).coerceAtLeast(0L)
+    val p = st.progress.coerceIn(0f, 1f)
+    val percent = (p * 100).toInt()
+    val eta = if (p >= 0.05f && secs >= 2 && p < 1f) (secs * (1f - p) / p).toLong() else null
+    fun clock(t: Long) = if (t >= 60) "${t / 60}m ${t % 60}s" else "${t}s"
+
+    when (st.phase) {
+        Phase.Download -> {
+            LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth())
+            Text(
+                "Downloading $percent%  |  ${clock(secs)}" + (eta?.let { "  |  about ${clock(it)} left" } ?: ""),
+                fontSize = 12.sp, color = Muted,
+            )
+        }
+        Phase.Confirm -> {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            Text("Waiting for the system to start the install... ${clock(secs)}", fontSize = 12.sp, color = Warn)
+        }
+        Phase.Install -> {
+            if (p > 0.01f) {
+                LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth())
             } else {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                Text(st.note ?: "Working...", fontSize = 12.sp, color = Muted)
             }
+            Text(
+                "Installing" + (if (p > 0.01f) " $percent%" else "") + "  |  ${clock(secs)}" +
+                    (eta?.let { "  |  about ${clock(it)} left" } ?: ""),
+                fontSize = 12.sp, color = Muted,
+            )
         }
+        Phase.None -> Unit
     }
 }
 
@@ -203,12 +243,13 @@ private fun VersionLine(st: AppState) {
 }
 
 @Composable
-private fun RowAction(st: AppState) {
+private fun RowAction(st: AppState, anyBusy: Boolean) {
     val pkg = st.entry.pkg
     when {
+        // While this app is being installed there is no button at all, so it cannot be started twice.
         st.busy -> Unit
-        st.installed == null -> FocusButton("Install", Blue, enabled = st.latest != null) { Store.action(pkg) }
-        st.hasUpdate -> FocusButton("Update", Green) { Store.action(pkg) }
+        st.installed == null -> FocusButton("Install", Blue, enabled = st.latest != null && !anyBusy) { Store.action(pkg) }
+        st.hasUpdate -> FocusButton("Update", Green, enabled = !anyBusy) { Store.action(pkg) }
         pkg == Catalog.SELF_PKG -> Unit
         else -> FocusButton("Open", Blue) { Store.action(pkg) }
     }
