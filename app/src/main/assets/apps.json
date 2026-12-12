@@ -60,7 +60,7 @@
       "desc": "Finds why the phone starts slowly, runs hot and fills up with junk; shareable report"
     },
     {
-      "name": "ElenaBrowser",
+      "name": "Shadow Browser",
       "pkg": "com.elena.browser",
       "repo": "shadowakira88-lgtm/elenabrowser",
       "asset": "ElenaBrowser.apk",
