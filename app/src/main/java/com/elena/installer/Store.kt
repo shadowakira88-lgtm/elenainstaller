@@ -1,10 +1,15 @@
 package com.elena.installer
 
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.Settings
+import androidx.core.content.FileProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -21,7 +26,7 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /** Where an install is: downloading the APK, waiting for the owner to confirm, or being installed by the system. */
-enum class Phase { None, Download, Confirm, Install }
+enum class Phase { None, Download, Confirm, Install, Fetch }
 
 data class AppState(
     val entry: AppEntry,
@@ -75,6 +80,7 @@ object Store {
     val apps = MutableStateFlow<List<AppState>>(emptyList())
     val loading = MutableStateFlow(false)
     val message = MutableStateFlow<String?>(null)
+    val notice = MutableStateFlow<String?>(null)
 
     fun init(ctx: Context) {
         app = ctx.applicationContext
@@ -196,6 +202,84 @@ object Store {
         }
     }
 
+    /** Gets the APK of an app as a file named after the app and version: the installed copy if it is current, else the latest release. */
+    private fun apkFile(st: AppState, onProgress: (Float) -> Unit): File {
+        val useLocal = st.installed != null && !st.hasUpdate
+        val version = if (useLocal) st.installed!! else Versions.show(st.latest ?: error("no version found yet, tap Refresh"))
+        val safe = (st.entry.name + "-" + version).replace(Regex("[^A-Za-z0-9._-]"), "_") + ".apk"
+        val dir = File(app.cacheDir, "apk/share").apply { mkdirs() }
+        dir.listFiles()?.forEach { it.delete() }
+        val out = File(dir, safe)
+        if (useLocal) {
+            val src = File(app.packageManager.getApplicationInfo(st.entry.pkg, 0).sourceDir)
+            src.copyTo(out, overwrite = true)
+        } else {
+            download(st.entry, st.latest!!, onProgress).copyTo(out, overwrite = true)
+            File(app.cacheDir, "apk/${st.entry.pkg}.apk").delete()
+        }
+        return out
+    }
+
+    /** Download APK (save to the Downloads folder) or Share APK (hand it to any app) for one row. */
+    fun exportApk(pkg: String, share: Boolean) {
+        val st = apps.value.firstOrNull { it.entry.pkg == pkg } ?: return
+        if (apps.value.any { it.busy }) {
+            message.value = "Wait for the current job to finish"
+            return
+        }
+        if (st.installed == null && st.latest == null) {
+            message.value = "${st.entry.name}: ${st.error ?: "no version found yet, tap Refresh"}"
+            return
+        }
+        notice.value = null
+        val job = System.currentTimeMillis()
+        patch(pkg) { it.copy(phase = Phase.Fetch, progress = 0f, phaseStart = job, jobId = job) }
+        scope.launch {
+            try {
+                val f = apkFile(st) { p -> patch(pkg) { it.copy(progress = p) } }
+                if (share) {
+                    val uri = FileProvider.getUriForFile(app, "com.elena.installer.files", f)
+                    val send = Intent(Intent.ACTION_SEND)
+                        .setType("application/vnd.android.package-archive")
+                        .putExtra(Intent.EXTRA_STREAM, uri)
+                        .putExtra(Intent.EXTRA_SUBJECT, f.name)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    send.clipData = android.content.ClipData.newRawUri(f.name, uri)
+                    app.startActivity(
+                        Intent.createChooser(send, "Share ${st.entry.name} APK")
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION),
+                    )
+                } else {
+                    val where = saveToDownloads(f)
+                    notice.value = "${st.entry.name}: saved $where"
+                }
+            } catch (e: Exception) {
+                message.value = "${st.entry.name}: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                patch(pkg) { if (it.jobId == job) it.copy(phase = Phase.None) else it }
+            }
+        }
+    }
+
+    private fun saveToDownloads(f: File): String {
+        val mime = "application/vnd.android.package-archive"
+        if (Build.VERSION.SDK_INT >= 29) {
+            val cv = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, f.name)
+                put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/ElenaApps")
+            }
+            val uri = app.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
+                ?: throw IOException("cannot create the file in Downloads")
+            app.contentResolver.openOutputStream(uri)!!.use { o -> f.inputStream().use { it.copyTo(o) } }
+        } else {
+            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "ElenaApps")
+            dir.mkdirs()
+            f.copyTo(File(dir, f.name), overwrite = true)
+        }
+        return "Downloads/ElenaApps/${f.name}"
+    }
+
     private fun open(st: AppState) {
         if (st.entry.pkg == Catalog.SELF_PKG) return
         val i = app.packageManager.getLaunchIntentForPackage(st.entry.pkg)
@@ -248,7 +332,7 @@ object Store {
      */
     fun onInstallProgress(pkg: String, raw: Float) {
         patch(pkg) { st ->
-            if (!st.busy || st.phase == Phase.Download) {
+            if (!st.busy || st.phase == Phase.Download || st.phase == Phase.Fetch) {
                 st
             } else {
                 val p = ((raw - 0.8f) / 0.2f).coerceIn(0f, 1f)

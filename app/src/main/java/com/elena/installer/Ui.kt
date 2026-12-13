@@ -88,6 +88,7 @@ fun Root() {
     val apps by Store.apps.collectAsState()
     val loading by Store.loading.collectAsState()
     val msg by Store.message.collectAsState()
+    val notice by Store.notice.collectAsState()
     val anyBusy = apps.any { it.busy }
     val selfUpdate = apps.firstOrNull { it.entry.pkg == Catalog.SELF_PKG && it.hasUpdate }
 
@@ -146,6 +147,22 @@ fun Root() {
             }
         }
 
+        if (notice != null) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFF12301E))
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(notice.orEmpty(), color = Color(0xFF7BE0A0), fontSize = 13.sp, modifier = Modifier.weight(1f))
+                Spacer(Modifier.width(8.dp))
+                FocusButton("OK", Blue) { Store.notice.value = null }
+            }
+        }
+
         LazyColumn(
             Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -181,6 +198,13 @@ private fun AppRow(st: AppState, anyBusy: Boolean) {
         if (st.busy) {
             Spacer(Modifier.height(10.dp))
             InstallStatus(st)
+        } else {
+            val can = (st.installed != null || st.latest != null) && !anyBusy
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FocusButton("Download APK", Color(0xFF3B4A6B), enabled = can) { Store.exportApk(e.pkg, false) }
+                FocusButton("Share APK", Color(0xFF3B4A6B), enabled = can) { Store.exportApk(e.pkg, true) }
+            }
         }
     }
 }
@@ -220,6 +244,18 @@ private fun InstallStatus(st: AppState) {
             }
             Text(
                 "Installing" + (if (p > 0.01f) " $percent%" else "") + "  |  ${clock(secs)}" +
+                    (eta?.let { "  |  about ${clock(it)} left" } ?: ""),
+                fontSize = 12.sp, color = Muted,
+            )
+        }
+        Phase.Fetch -> {
+            if (p > 0.01f) {
+                LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth())
+            } else {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+            Text(
+                "Preparing APK" + (if (p > 0.01f) " $percent%" else "") + "  |  ${clock(secs)}" +
                     (eta?.let { "  |  about ${clock(it)} left" } ?: ""),
                 fontSize = 12.sp, color = Muted,
             )
