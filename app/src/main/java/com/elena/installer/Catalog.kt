@@ -6,6 +6,9 @@ import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
 
+/** How an app is built for Windows: the release file, the tag prefix of Windows releases, and the name Windows lists it under. */
+data class WinBuild(val asset: String, val tagPrefix: String, val match: String)
+
 /** One app in the list. [repo] is "owner/repo" on GitHub, [asset] is the APK file name inside the release. */
 data class AppEntry(
     val name: String,
@@ -13,6 +16,7 @@ data class AppEntry(
     val repo: String,
     val asset: String,
     val desc: String,
+    val win: WinBuild? = null,
 )
 
 /**
@@ -43,6 +47,9 @@ object Catalog {
                 repo = o.getString("repo"),
                 asset = o.getString("asset"),
                 desc = o.optString("desc", ""),
+                win = o.optJSONObject("windows")?.let {
+                    WinBuild(it.getString("asset"), it.optString("tagPrefix", ""), it.optString("match", o.getString("name")))
+                },
             )
         }
     }

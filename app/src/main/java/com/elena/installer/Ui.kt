@@ -3,6 +3,8 @@ package com.elena.installer
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -89,8 +91,13 @@ fun Root() {
     val loading by Store.loading.collectAsState()
     val msg by Store.message.collectAsState()
     val notice by Store.notice.collectAsState()
+    val peers by Store.peers.collectAsState()
+    val peersNote by Store.peersNote.collectAsState()
+    val target by Store.target.collectAsState()
+    val tgWin by Store.targetWindows.collectAsState()
+    val tgCan by Store.targetCanInstall.collectAsState()
     val anyBusy = apps.any { it.busy }
-    val selfUpdate = apps.firstOrNull { it.entry.pkg == Catalog.SELF_PKG && it.hasUpdate }
+    val selfUpdate = if (target != null) null else apps.firstOrNull { it.entry.pkg == Catalog.SELF_PKG && it.hasUpdate }
 
     Column(
         Modifier
@@ -110,6 +117,39 @@ fun Root() {
                 Text("Version ${BuildConfig.VERSION_NAME}", fontSize = 13.sp, color = Muted)
             }
             FocusButton(if (loading) "Checking..." else "Refresh", Blue, enabled = !loading) { Store.refresh() }
+        }
+
+        Text(
+            if (target == null) "Showing this phone"
+            else "Showing ${target?.name} (${if (tgWin) "Windows PC" else "Android"})",
+            fontSize = 13.sp, color = Muted,
+        )
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            FocusButton("This phone", if (target == null) Blue else Color(0xFF3B4A6B), enabled = !anyBusy) { Store.selectTarget(null) }
+            for (pr in peers) {
+                FocusButton(pr.name, if (target?.id == pr.id) Blue else Color(0xFF3B4A6B), enabled = !anyBusy) { Store.selectTarget(pr) }
+            }
+        }
+        if (peersNote != null && peers.isEmpty()) {
+            Text(peersNote.orEmpty(), fontSize = 12.sp, color = Muted, modifier = Modifier.padding(bottom = 8.dp))
+        }
+        if (target != null && !tgWin && !tgCan) {
+            Text(
+                "That device has not allowed \"Install unknown apps\" for Shadow Explorer yet. Its settings page opens there on the first install.",
+                fontSize = 12.sp, color = Warn, modifier = Modifier.padding(bottom = 8.dp),
+            )
+        }
+        if (tgWin && target != null) {
+            Text(
+                "Windows PC: only apps that have a Windows build are listed, and the PC asks for OK first.",
+                fontSize = 12.sp, color = Muted, modifier = Modifier.padding(bottom = 8.dp),
+            )
         }
 
         if (selfUpdate != null) {
@@ -167,14 +207,14 @@ fun Root() {
             Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            items(apps, key = { it.entry.pkg }) { AppRow(it, anyBusy) }
+            items(apps, key = { it.entry.pkg }) { AppRow(it, anyBusy, target?.name) }
             item { Spacer(Modifier.height(16.dp)) }
         }
     }
 }
 
 @Composable
-private fun AppRow(st: AppState, anyBusy: Boolean) {
+private fun AppRow(st: AppState, anyBusy: Boolean, device: String?) {
     val e = st.entry
     Column(
         Modifier
@@ -197,8 +237,8 @@ private fun AppRow(st: AppState, anyBusy: Boolean) {
         }
         if (st.busy) {
             Spacer(Modifier.height(10.dp))
-            InstallStatus(st)
-        } else {
+            InstallStatus(st, device)
+        } else if (device == null) {
             val can = (st.installed != null || st.latest != null) && !anyBusy
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -211,7 +251,7 @@ private fun AppRow(st: AppState, anyBusy: Boolean) {
 
 /** Phase, percent, time passed and a rough time left for the row that is being installed. */
 @Composable
-private fun InstallStatus(st: AppState) {
+private fun InstallStatus(st: AppState, device: String?) {
     val now by produceState(System.currentTimeMillis(), st.phase, st.phaseStart) {
         while (true) {
             value = System.currentTimeMillis()
@@ -234,7 +274,11 @@ private fun InstallStatus(st: AppState) {
         }
         Phase.Confirm -> {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            Text("Waiting for the system to start the install... ${clock(secs)}", fontSize = 12.sp, color = Warn)
+            Text(
+                if (device != null) "Waiting: tap Install on $device (screen or notification)  |  ${clock(secs)}"
+                else "Waiting for the system to start the install... ${clock(secs)}",
+                fontSize = 12.sp, color = Warn,
+            )
         }
         Phase.Install -> {
             if (p > 0.01f) {
@@ -243,8 +287,15 @@ private fun InstallStatus(st: AppState) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
             Text(
-                "Installing" + (if (p > 0.01f) " $percent%" else "") + "  |  ${clock(secs)}" +
+                (if (device != null) "Installing on $device..." else "Installing") + (if (p > 0.01f) " $percent%" else "") + "  |  ${clock(secs)}" +
                     (eta?.let { "  |  about ${clock(it)} left" } ?: ""),
+                fontSize = 12.sp, color = Muted,
+            )
+        }
+        Phase.Send -> {
+            LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth())
+            Text(
+                "Sending to ${device ?: "device"} $percent%  |  ${clock(secs)}" + (eta?.let { "  |  about ${clock(it)} left" } ?: ""),
                 fontSize = 12.sp, color = Muted,
             )
         }
@@ -287,6 +338,7 @@ private fun RowAction(st: AppState, anyBusy: Boolean) {
         st.installed == null -> FocusButton("Install", Blue, enabled = st.latest != null && !anyBusy) { Store.action(pkg) }
         st.hasUpdate -> FocusButton("Update", Green, enabled = !anyBusy) { Store.action(pkg) }
         pkg == Catalog.SELF_PKG -> Unit
+        Store.target.value != null && Store.targetWindows.value -> Unit
         else -> FocusButton("Open", Blue) { Store.action(pkg) }
     }
 }

@@ -26,7 +26,7 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /** Where an install is: downloading the APK, waiting for the owner to confirm, or being installed by the system. */
-enum class Phase { None, Download, Confirm, Install, Fetch }
+enum class Phase { None, Download, Send, Confirm, Install, Fetch }
 
 data class AppState(
     val entry: AppEntry,
@@ -82,8 +82,57 @@ object Store {
     val message = MutableStateFlow<String?>(null)
     val notice = MutableStateFlow<String?>(null)
 
+    /** Devices paired in Shadow Explorer, the one whose apps are shown (null = this phone), and what it is. */
+    val peers = MutableStateFlow<List<Peer>>(emptyList())
+    val peersNote = MutableStateFlow<String?>(null)
+    val target = MutableStateFlow<Peer?>(null)
+    val targetWindows = MutableStateFlow(false)
+    val targetCanInstall = MutableStateFlow(true)
+    @Volatile private var remoteApps: List<DevApp> = emptyList()
+
     fun init(ctx: Context) {
         app = ctx.applicationContext
+    }
+
+    fun reloadPeers() {
+        scope.launch {
+            try {
+                val list = Remote.loadPeers(app)
+                peers.value = list
+                peersNote.value = if (list.isEmpty()) "No paired device yet. Pair one in Shadow Explorer first." else null
+                val t = target.value
+                if (t != null && list.none { it.id == t.id }) selectTarget(null)
+            } catch (e: Exception) {
+                peers.value = emptyList()
+                peersNote.value = e.message
+                if (target.value != null) selectTarget(null)
+            }
+        }
+    }
+
+    /** Switches between this phone and a paired device. */
+    fun selectTarget(p: Peer?) {
+        if (apps.value.any { it.busy }) {
+            message.value = "Wait for the current job to finish"
+            return
+        }
+        if (target.value?.id == p?.id && (p != null || !targetWindows.value)) return
+        target.value = p
+        targetWindows.value = false
+        remoteApps = emptyList()
+        apps.value = emptyList()
+        loading.value = false
+        refresh()
+    }
+
+    private fun remoteInstalled(e: AppEntry): String? {
+        val list = remoteApps
+        return if (targetWindows.value) {
+            val m = e.win?.match ?: return null
+            list.firstOrNull { it.name.contains(m, ignoreCase = true) }?.version?.ifBlank { "?" }
+        } else {
+            list.firstOrNull { it.pkg == e.pkg }?.version?.ifBlank { "?" }
+        }
     }
 
     private fun installedVersion(pkg: String): String? = try {
@@ -100,12 +149,30 @@ object Store {
     fun refresh() {
         if (loading.value) return
         loading.value = true
+        val tg = target.value
         scope.launch {
             try {
-                val entries = Catalog.load(app, http)
+                if (tg != null) {
+                    val j = Remote.apps(tg)
+                    targetWindows.value = j.optString("platform", "android") == "windows"
+                    targetCanInstall.value = j.optBoolean("canInstall", true)
+                    val a = j.optJSONArray("apps")
+                    val list = ArrayList<DevApp>()
+                    if (a != null) {
+                        for (i in 0 until a.length()) {
+                            val o = a.getJSONObject(i)
+                            list += DevApp(o.optString("n"), o.optString("p"), o.optString("v"))
+                        }
+                    }
+                    remoteApps = list
+                }
+                if (target.value?.id != tg?.id) return@launch
+                val win = tg != null && targetWindows.value
+                val all = Catalog.load(app, http)
+                val entries = if (win) all.filter { it.win != null && it.pkg != Catalog.SELF_PKG } else all
                 val old = apps.value.associateBy { it.entry.pkg }
                 apps.value = entries.map { e ->
-                    val fresh = AppState(e, installedVersion(e.pkg))
+                    val fresh = AppState(e, if (tg != null) remoteInstalled(e) else installedVersion(e.pkg))
                     val o = old[e.pkg]
                     if (o != null && o.busy) {
                         fresh.copy(
@@ -118,7 +185,7 @@ object Store {
                 }
                 entries.map { e ->
                     async {
-                        val r = runCatching { latestTag(e) }
+                        val r = runCatching { latestTag(e, win) }
                         patch(e.pkg) {
                             it.copy(
                                 latest = r.getOrNull(),
@@ -129,7 +196,7 @@ object Store {
                     }
                 }.awaitAll()
             } catch (e: Exception) {
-                message.value = "Cannot load the app list: ${e.message}"
+                message.value = if (tg != null) "${tg.name}: ${e.message}" else "Cannot load the app list: ${e.message}"
             } finally {
                 loading.value = false
             }
@@ -138,10 +205,14 @@ object Store {
 
     /** Called when the screen comes back (for example after the system install dialog). */
     fun onResume() {
+        reloadPeers()
+        if (target.value != null) return
         apps.update { list -> list.map { it.copy(installed = installedVersion(it.entry.pkg)) } }
     }
 
-    private fun latestTag(e: AppEntry): String {
+    private fun latestTag(e: AppEntry, windows: Boolean = false): String {
+        val prefix = if (windows) e.win?.tagPrefix.orEmpty() else ""
+        if (prefix.isNotEmpty()) return latestWithPrefix(e.repo, prefix)
         val req = Request.Builder().url("https://github.com/${e.repo}/releases/latest").build()
         noRedirect.newCall(req).execute().use { r ->
             val loc = r.header("Location")
@@ -153,10 +224,29 @@ object Store {
         }
     }
 
+    /** Windows builds are pre-releases between many Android releases: the release feed lists enough of them. */
+    private fun latestWithPrefix(repo: String, prefix: String): String {
+        val req = Request.Builder().url("https://github.com/$repo/releases.atom").build()
+        http.newCall(req).execute().use { r ->
+            if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
+            val text = r.body?.string().orEmpty()
+            for (m in Regex("/releases/tag/([^\"<\\s]+)").findAll(text)) {
+                val t = Uri.decode(m.groupValues[1])
+                if (t.startsWith(prefix)) return t
+            }
+        }
+        throw IOException("No Windows release yet")
+    }
+
     /** Tap on the button of a row: Install, Update or Open. */
     fun action(pkg: String) {
         val st = apps.value.firstOrNull { it.entry.pkg == pkg } ?: return
         if (st.busy) return
+        val tg = target.value
+        if (tg != null) {
+            remoteAction(tg, st)
+            return
+        }
         if (st.installed != null && !st.hasUpdate) {
             open(st)
             return
@@ -222,6 +312,7 @@ object Store {
 
     /** Download APK (save to the Downloads folder) or Share APK (hand it to any app) for one row. */
     fun exportApk(pkg: String, share: Boolean) {
+        if (target.value != null) return
         val st = apps.value.firstOrNull { it.entry.pkg == pkg } ?: return
         if (apps.value.any { it.busy }) {
             message.value = "Wait for the current job to finish"
@@ -280,6 +371,96 @@ object Store {
         return "Downloads/ElenaApps/${f.name}"
     }
 
+    /** Install / Update / Open for a row while a paired device is selected. */
+    private fun remoteAction(tg: Peer, st: AppState) {
+        val pkg = st.entry.pkg
+        val win = targetWindows.value
+        if (st.installed != null && !st.hasUpdate) {
+            if (!win) {
+                scope.launch {
+                    try {
+                        Remote.launch(tg, pkg)
+                        notice.value = "Asked ${tg.name} to open ${st.entry.name}. If nothing opens, tap the notification on that device."
+                    } catch (e: Exception) {
+                        message.value = "${st.entry.name}: ${e.message}"
+                    }
+                }
+            }
+            return
+        }
+        val tag = st.latest ?: run {
+            message.value = "${st.entry.name}: ${st.error ?: "no version found yet, tap Refresh"}"
+            return
+        }
+        if (apps.value.any { it.busy }) {
+            message.value = "Wait for the current install to finish"
+            return
+        }
+        val asset = if (win) st.entry.win?.asset ?: return else st.entry.asset
+        notice.value = null
+        val job = System.currentTimeMillis()
+        patch(pkg) { it.copy(phase = Phase.Download, progress = 0f, phaseStart = job, jobId = job) }
+        scope.launch {
+            try {
+                val f = download(st.entry, tag, asset) { p -> patch(pkg) { it.copy(progress = p) } }
+                patch(pkg) { it.copy(phase = Phase.Send, progress = 0f, phaseStart = System.currentTimeMillis()) }
+                try {
+                    val params = if (win) listOf("name" to asset, "app" to pkg) else listOf("pkg" to pkg)
+                    Remote.pushInstall(tg, f, params) { p -> patch(pkg) { it.copy(progress = p) } }
+                } finally {
+                    f.delete()
+                }
+                if (win) {
+                    patch(pkg) { it.copy(phase = Phase.None) }
+                    notice.value = "${st.entry.name}: started on ${tg.name}. Confirm on that PC."
+                    delay(4000)
+                    refresh()
+                } else {
+                    waitRemote(tg, st.entry, job)
+                }
+            } catch (e: Exception) {
+                patch(pkg) { it.copy(phase = Phase.None) }
+                message.value = "${st.entry.name}: ${e.message ?: "failed"}"
+            }
+        }
+    }
+
+    /** Follows the install on the other device until it says it is done or failed. */
+    private suspend fun waitRemote(tg: Peer, e: AppEntry, job: Long) {
+        val pkg = e.pkg
+        patch(pkg) { it.copy(phase = Phase.Confirm, progress = 0f, phaseStart = System.currentTimeMillis()) }
+        var tries = 0
+        while (tries < 150) {
+            delay(2000)
+            tries++
+            if (target.value?.id != tg.id) return
+            val st = try {
+                Remote.installStatus(tg, pkg)
+            } catch (x: Exception) {
+                continue
+            }
+            when (st.optString("state")) {
+                "confirm" -> patch(pkg) { if (it.phase != Phase.Confirm) it.copy(phase = Phase.Confirm, phaseStart = System.currentTimeMillis()) else it }
+                "installing" -> patch(pkg) { if (it.phase != Phase.Install) it.copy(phase = Phase.Install, phaseStart = System.currentTimeMillis()) else it }
+                "success" -> {
+                    patch(pkg) { it.copy(phase = Phase.None) }
+                    notice.value = "${e.name} installed on ${tg.name}"
+                    refresh()
+                    return
+                }
+                "failed" -> {
+                    patch(pkg) { it.copy(phase = Phase.None) }
+                    message.value = "${e.name}: ${st.optString("msg").ifBlank { "install failed" }}"
+                    return
+                }
+            }
+        }
+        patch(pkg) { if (it.jobId == job) it.copy(phase = Phase.None) else it }
+        message.value = "${e.name}: no answer from ${tg.name} yet. Check that device, then tap Refresh."
+        refresh()
+    }
+
+
     private fun open(st: AppState) {
         if (st.entry.pkg == Catalog.SELF_PKG) return
         val i = app.packageManager.getLaunchIntentForPackage(st.entry.pkg)
@@ -290,13 +471,13 @@ object Store {
         }
     }
 
-    private fun download(e: AppEntry, tag: String, onProgress: (Float) -> Unit): File {
+    private fun download(e: AppEntry, tag: String, asset: String = e.asset, onProgress: (Float) -> Unit): File {
         val dir = File(app.cacheDir, "apk").apply { mkdirs() }
-        val out = File(dir, e.pkg + ".apk")
+        val out = File(dir, if (asset == e.asset) e.pkg + ".apk" else e.pkg + "-" + asset)
         out.delete()
-        val url = "https://github.com/${e.repo}/releases/download/${Uri.encode(tag)}/${e.asset}"
+        val url = "https://github.com/${e.repo}/releases/download/${Uri.encode(tag)}/$asset"
         http.newCall(Request.Builder().url(url).build()).execute().use { r ->
-            if (!r.isSuccessful) throw IOException("Download failed (HTTP ${r.code}), is ${e.asset} in the release?")
+            if (!r.isSuccessful) throw IOException("Download failed (HTTP ${r.code}), is $asset in the release?")
             val body = r.body ?: throw IOException("Empty response")
             val total = body.contentLength()
             var done = 0L
@@ -332,7 +513,7 @@ object Store {
      */
     fun onInstallProgress(pkg: String, raw: Float) {
         patch(pkg) { st ->
-            if (!st.busy || st.phase == Phase.Download || st.phase == Phase.Fetch) {
+            if (!st.busy || st.phase == Phase.Download || st.phase == Phase.Fetch || st.phase == Phase.Send || target.value != null) {
                 st
             } else {
                 val p = ((raw - 0.8f) / 0.2f).coerceIn(0f, 1f)

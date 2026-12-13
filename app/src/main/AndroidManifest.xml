@@ -11,10 +11,20 @@
         android:maxSdkVersion="28" />
     <!-- Lets this installer update apps it installed earlier without the system confirm screen (Android 12+) -->
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
+    <!-- Reads the paired devices of Shadow Explorer (works because both apps are signed with the same key) -->
+    <permission
+        android:name="com.elena.explorer.permission.PEERS"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="com.elena.explorer.permission.PEERS" />
     <!-- Needed to see which Elena apps are installed (and their versions) -->
     <uses-permission
         android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
+
+    <queries>
+        <package android:name="com.elena.explorer" />
+        <provider android:authorities="com.elena.explorer.peers" />
+    </queries>
 
     <uses-feature
         android:name="android.software.leanback"
