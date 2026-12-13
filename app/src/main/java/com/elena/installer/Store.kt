@@ -304,7 +304,7 @@ object Store {
             val src = File(app.packageManager.getApplicationInfo(st.entry.pkg, 0).sourceDir)
             src.copyTo(out, overwrite = true)
         } else {
-            download(st.entry, st.latest!!, onProgress).copyTo(out, overwrite = true)
+            download(st.entry, st.latest!!, onProgress = onProgress).copyTo(out, overwrite = true)
             File(app.cacheDir, "apk/${st.entry.pkg}.apk").delete()
         }
         return out
