@@ -476,6 +476,33 @@ object Store {
         val out = File(dir, if (asset == e.asset) e.pkg + ".apk" else e.pkg + "-" + asset)
         out.delete()
         val url = "https://github.com/${e.repo}/releases/download/${Uri.encode(tag)}/$asset"
+        fetchFile(url, out, asset, onProgress)
+        return out
+    }
+
+    /**
+     * Downloads [url] to [out]. The file comes in 6 parts at the same time: some internet providers slow down
+     * every single connection to GitHub, and the parts add up. One plain connection is the fallback.
+     */
+    private fun fetchFile(url: String, out: File, asset: String, onProgress: (Float) -> Unit) {
+        val probe = http.newCall(Request.Builder().url(url).header("Range", "bytes=0-0").build()).execute().use { r ->
+            if (r.code == 206) {
+                val total = r.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull() ?: -1L
+                Pair(r.request.url.toString(), total)
+            } else if (!r.isSuccessful) {
+                throw IOException("Download failed (HTTP ${r.code}), is $asset in the release?")
+            } else {
+                null
+            }
+        }
+        if (probe != null && probe.second > 4L * 1024 * 1024) {
+            try {
+                fetchParts(probe.first, probe.second, out, onProgress)
+                return
+            } catch (e: Exception) {
+                out.delete()
+            }
+        }
         http.newCall(Request.Builder().url(url).build()).execute().use { r ->
             if (!r.isSuccessful) throw IOException("Download failed (HTTP ${r.code}), is $asset in the release?")
             val body = r.body ?: throw IOException("Empty response")
@@ -499,7 +526,57 @@ object Store {
                 }
             }
         }
-        return out
+    }
+
+    private fun fetchParts(url: String, total: Long, out: File, onProgress: (Float) -> Unit) {
+        val parts = 6
+        val done = java.util.concurrent.atomic.AtomicLong(0)
+        val failure = java.util.concurrent.atomic.AtomicReference<Exception?>(null)
+        java.io.RandomAccessFile(out, "rw").use { it.setLength(total) }
+        val size = (total + parts - 1) / parts
+        val threads = (0 until parts).map { p ->
+            val from = p * size
+            val to = minOf(total - 1, from + size - 1)
+            Thread {
+                try {
+                    var pos = from
+                    var tries = 0
+                    while (pos <= to && failure.get() == null) {
+                        try {
+                            val req = Request.Builder().url(url).header("Range", "bytes=$pos-$to").build()
+                            http.newCall(req).execute().use { r ->
+                                if (r.code != 206) throw IOException("HTTP ${r.code}")
+                                val body = r.body ?: throw IOException("Empty response")
+                                java.io.RandomAccessFile(out, "rw").use { raf ->
+                                    raf.seek(pos)
+                                    val buf = ByteArray(128 * 1024)
+                                    val input = body.byteStream()
+                                    while (pos <= to) {
+                                        val n = input.read(buf, 0, minOf(buf.size.toLong(), to - pos + 1).toInt())
+                                        if (n < 0) throw IOException("Connection closed early")
+                                        raf.write(buf, 0, n)
+                                        pos += n
+                                        done.addAndGet(n.toLong())
+                                    }
+                                }
+                            }
+                        } catch (e: IOException) {
+                            if (++tries >= 4) throw e
+                            Thread.sleep(1000L * tries)
+                        }
+                    }
+                } catch (e: Exception) {
+                    failure.compareAndSet(null, e)
+                }
+            }.apply { isDaemon = true; start() }
+        }
+        while (threads.any { it.isAlive }) {
+            onProgress((done.get().toFloat() / total).coerceIn(0f, 1f))
+            Thread.sleep(150)
+        }
+        failure.get()?.let { throw it }
+        if (done.get() < total) throw IOException("Download incomplete")
+        onProgress(1f)
     }
 
     /** The system wants the owner to confirm this install. */
